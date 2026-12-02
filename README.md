@@ -1,5 +1,7 @@
 # Shield AirPlay
 
+![Shield AirPlay — 4K AirPlay Receiver for NVIDIA Shield & Android TV](docs/hero.jpg)
+
 [![Latest release](https://img.shields.io/github/v/release/ebreen/shield-airplay)](https://github.com/ebreen/shield-airplay/releases/latest)
 [![GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
