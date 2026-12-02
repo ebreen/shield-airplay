@@ -44,10 +44,11 @@ class TapGestureState(
 
     fun handleDoubleTap(offset: Offset, size: IntSize) {
         if (viewModel.videoDurationMs.value <= 0) return
+        val stepMs = viewModel.seekStepMs
         val zone = offset.x / size.width
         when {
-            zone < 0.35f -> _step(-SEEK_INCREMENT_MS, offset)
-            zone > 0.65f -> _step(SEEK_INCREMENT_MS, offset)
+            zone < 0.35f -> _step(-stepMs, offset)
+            zone > 0.65f -> _step(stepMs, offset)
             else -> viewModel.toggleVideoPlayPause(showOverlay = false)
         }
     }

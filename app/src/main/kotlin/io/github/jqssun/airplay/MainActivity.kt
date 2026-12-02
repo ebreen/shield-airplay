@@ -7,10 +7,14 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Rational
+import android.view.Display
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -24,13 +28,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import dagger.hilt.android.AndroidEntryPoint
+import io.github.jqssun.airplay.renderer.DisplayModePolicy
 import io.github.jqssun.airplay.service.AirPlayService
 import io.github.jqssun.airplay.service.VideoSessionPolicy
 import io.github.jqssun.airplay.ui.MainScreen
 import io.github.jqssun.airplay.ui.theme.AirPlayTheme
 import io.github.jqssun.airplay.viewmodel.MainViewModel
-import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
@@ -42,6 +46,17 @@ class MainActivity : ComponentActivity() {
     val isInPip = mutableStateOf(false)
     private val logCallback: (String) -> Unit = { viewModel.addLog(it) }
     private val pinCallback: (String?) -> Unit = { viewModel.showPin(it) }
+    private var activePreferredDisplayModeId = 0
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                viewModel.refreshDisplayCapabilities()
+            }
+        }
+    }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -77,20 +92,43 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (true) {
-                    viewModel.updateFromService()
-                    delay(200)
-                }
-            }
-        }
-
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(viewModel.keepScreenOn, viewModel.connectionCount, viewModel.videoPlaybackActive) { keep, conns, video ->
                     keep && VideoSessionPolicy.hasSession(conns, video)
                 }.collect { on ->
                     if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
+        }
+
+        // Auto frame rate matching for 4K TV HDMI output (preserves 4K physical resolution).
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(
+                    viewModel.videoPlaybackActive,
+                    viewModel.videoStreamStats,
+                    viewModel.frameRateMatchMode,
+                ) { active, stats, mode ->
+                    Triple(active, stats.frameRate, mode)
+                }.collect { (active, contentFps, matchMode) ->
+                    if (!active) {
+                        _applyPreferredDisplayMode(0)
+                        return@collect
+                    }
+                    val caps = displayCapabilities()
+                    val bestModeId = DisplayModePolicy.selectBestMode(
+                        mode = matchMode,
+                        contentFps = contentFps,
+                        currentWidth = caps.width,
+                        currentHeight = caps.height,
+                        currentRefreshRate = caps.refreshRate,
+                        candidates = caps.supportedModes,
+                    )
+                    if (bestModeId != null) {
+                        _applyPreferredDisplayMode(bestModeId)
+                    } else if (matchMode != io.github.jqssun.airplay.renderer.FrameRateMatchMode.ALWAYS) {
+                        _applyPreferredDisplayMode(0)
+                    }
                 }
             }
         }
@@ -120,6 +158,21 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun _applyPreferredDisplayMode(modeId: Int) {
+        if (activePreferredDisplayModeId == modeId) return
+        activePreferredDisplayModeId = modeId
+        val attrs = window.attributes
+        attrs.preferredDisplayModeId = modeId
+        window.attributes = attrs
+    }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.refreshDisplayCapabilities()
+        getSystemService(DisplayManager::class.java)
+            ?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
     }
 
     fun enterPip() {
@@ -155,6 +208,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener)
+        _applyPreferredDisplayMode(0)
         // never stop mid-session
         if (!viewModel.runInBackground.value && !isChangingConfigurations &&
             viewModel.serverState.value == AirPlayService.ServerState.RUNNING &&

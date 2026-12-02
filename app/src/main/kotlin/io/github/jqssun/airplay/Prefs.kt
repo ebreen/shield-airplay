@@ -47,4 +47,14 @@ object Prefs {
     const val ADVERTISE_AUDIO = "advertise_audio"; const val DEF_ADVERTISE_AUDIO = true
     const val LAUNCH_ON_CONNECT = "launch_on_connect"; const val DEF_LAUNCH_ON_CONNECT = true
     const val THEME_MODE = "theme_mode"; const val DEF_THEME_MODE = "system"
+
+    // 4K TV picture, playback, subtitle, and OLED care settings
+    const val FRAME_RATE_MATCH = "frame_rate_match"; const val DEF_FRAME_RATE_MATCH = "seamless"
+    const val MIRROR_SHARPNESS = "mirror_sharpness"; const val DEF_MIRROR_SHARPNESS = "low"
+    const val PREFER_HIGHEST_QUALITY = "prefer_highest_quality"; const val DEF_PREFER_HIGHEST_QUALITY = true
+    const val TUNNELED_PLAYBACK = "tunneled_playback"; const val DEF_TUNNELED_PLAYBACK = false
+    const val SEEK_STEP_SECONDS = "seek_step_seconds"; const val DEF_SEEK_STEP_SECONDS = 10
+    const val SUBTITLE_SIZE = "subtitle_size"; const val DEF_SUBTITLE_SIZE = "medium"
+    const val AUTO_SUBTITLES = "auto_subtitles"; const val DEF_AUTO_SUBTITLES = false
+    const val OLED_PIXEL_SHIFT = "oled_pixel_shift"; const val DEF_OLED_PIXEL_SHIFT = true
 }

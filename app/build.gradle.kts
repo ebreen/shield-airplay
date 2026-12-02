@@ -34,8 +34,8 @@ android {
         applicationId = "no.gior.shieldairplay"
         minSdk = 24
         targetSdk = 36
-        versionCode = 201
-        versionName = "2.0.1-shield"
+        versionCode = 210
+        versionName = "2.1.0-shield"
 
         externalNativeBuild {
             cmake {

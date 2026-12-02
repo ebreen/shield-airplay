@@ -200,4 +200,59 @@
     <string name="debug_audio_glitch">Glitch: trim=%1$d drop=%2$d sil=%3$d ur=%4$d xrun=%5$d</string>
     <string name="debug_audio_decode">Decode: %1$s</string>
     <string name="debug_clients">Clients: %1$d</string>
+
+    <!-- 4K TV Overview & Quick Actions -->
+    <string name="lan_ethernet">Ethernet</string>
+    <string name="lan_wifi">Wi-Fi</string>
+    <string name="lan_offline">Offline</string>
+    <string name="pin_badge">PIN On</string>
+    <string name="btn_refresh_discovery">Refresh Discovery</string>
+    <string name="discovery_refreshed">Refreshed</string>
+    <string name="btn_stats_hud">Stats</string>
+    <string name="btn_sharpness_fmt">Sharp: %1$s</string>
+    <string name="cd_audio_fullscreen">Fullscreen music view</string>
+    <string name="cd_exit_audio_fullscreen">Exit fullscreen music view</string>
+
+    <!-- 4K Video Player & Tracks -->
+    <string name="badge_live">LIVE</string>
+    <string name="badge_paused_on_tv">Paused on TV · Press Play to resume</string>
+    <string name="cd_tracks">Audio and subtitles</string>
+    <string name="cd_stats_hud">Toggle stream stats</string>
+    <string name="cd_sharpness">Cycle mirroring sharpness</string>
+    <string name="tracks_sheet_title">Audio &amp; Subtitles</string>
+    <string name="tracks_subtitles">Subtitles</string>
+    <string name="tracks_audio">Audio</string>
+    <string name="tracks_none_available">No subtitle tracks in this stream</string>
+    <string name="tracks_default_audio">Default audio track</string>
+    <string name="size_small">Small</string>
+    <string name="size_medium">Medium</string>
+    <string name="size_large">Large</string>
+
+    <!-- Settings: 4K Picture, Playback & Subtitles -->
+    <string name="section_playback">Playback &amp; Subtitles</string>
+    <string name="settings_display_banner_title">Connected Display</string>
+    <string name="setting_frame_rate_match">Match content frame rate</string>
+    <string name="setting_frame_rate_match_desc">Switch 4K TV refresh rate to match 24p/25p/50p/60p AirPlay video and eliminate judder</string>
+    <string name="fps_match_off">Off</string>
+    <string name="fps_match_seamless">Seamless</string>
+    <string name="fps_match_always">Match HDMI</string>
+    <string name="setting_mirror_sharpness">Mirroring upscale sharpness</string>
+    <string name="setting_mirror_sharpness_desc">Contrast-adaptive sharpening (CAS) for crisper mirrored text and UI on 4K TVs</string>
+    <string name="sharpness_off">Off</string>
+    <string name="sharpness_low">Crisp</string>
+    <string name="sharpness_high">Ultra</string>
+    <string name="setting_mirror_hdr">Allow mirroring HDR passthrough</string>
+    <string name="setting_mirror_hdr_desc">Let HDR screen mirroring pass through to your HDR TV instead of forcing limited SDR</string>
+    <string name="setting_oled_pixel_shift">OLED pixel shift</string>
+    <string name="setting_oled_pixel_shift_desc">Gently drift idle receiver and music screens to help prevent OLED burn-in</string>
+    <string name="setting_prefer_highest_quality">Prefer highest 4K bitrate</string>
+    <string name="setting_prefer_highest_quality_desc">Start adaptive HLS streams at the highest supported quality right away</string>
+    <string name="setting_seek_step">Remote seek step</string>
+    <string name="setting_seek_step_desc">Seconds skipped per D-pad left/right, rewind, or fast-forward press</string>
+    <string name="setting_auto_subtitles">Enable subtitles automatically</string>
+    <string name="setting_auto_subtitles_desc">Turn on matching language captions when an AirPlay stream includes subtitles</string>
+    <string name="setting_subtitle_size">Subtitle size</string>
+    <string name="setting_subtitle_size_desc">Text size for AirPlay video captions</string>
+    <string name="setting_tunneled_playback">Tunneled video playback</string>
+    <string name="setting_tunneled_playback_desc">Use hardware A/V tunneling on Android TV for tighter 4K HDR sync (experimental)</string>
 </resources>

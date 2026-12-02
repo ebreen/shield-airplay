@@ -5,22 +5,27 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -29,10 +34,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.jqssun.airplay.Prefs
 import io.github.jqssun.airplay.R
+import io.github.jqssun.airplay.renderer.FrameRateMatchMode
+import io.github.jqssun.airplay.renderer.SeekStepPolicy
+import io.github.jqssun.airplay.renderer.SharpnessMode
+import io.github.jqssun.airplay.renderer.SubtitleSize
 import io.github.jqssun.airplay.ui.theme.ThemeMode
 import io.github.jqssun.airplay.viewmodel.MainViewModel
-import androidx.compose.ui.res.stringArrayResource
-import androidx.compose.ui.res.stringResource
 import kotlin.math.roundToInt
 
 @Composable
@@ -73,9 +80,20 @@ fun SettingsScreen(viewModel: MainViewModel) {
     val oboeBufferFrames by viewModel.oboeBufferFrames.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
 
+    val frameRateMatchMode by viewModel.frameRateMatchMode.collectAsState()
+    val mirrorSharpness by viewModel.mirrorSharpness.collectAsState()
+    val preferHighestQuality by viewModel.preferHighestQuality.collectAsState()
+    val tunneledPlayback by viewModel.tunneledPlayback.collectAsState()
+    val seekStepSeconds by viewModel.seekStepSeconds.collectAsState()
+    val subtitleSize by viewModel.subtitleSize.collectAsState()
+    val autoSubtitles by viewModel.autoSubtitles.collectAsState()
+    val oledPixelShift by viewModel.oledPixelShift.collectAsState()
+    val displayCaps by viewModel.displayCapabilities.collectAsState()
+    val codecSummary by viewModel.codecSummary.collectAsState()
+
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            modifier = Modifier.widthIn(max = 900.dp).fillMaxHeight().fillMaxWidth()
+            modifier = Modifier.widthIn(max = 920.dp).fillMaxHeight().fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(if (isTv()) 12.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -88,6 +106,180 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+
+            // Live connected 4K display capabilities card
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Tv,
+                        contentDescription = null,
+                        modifier = Modifier.size(30.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(R.string.settings_display_banner_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = displayCaps.summary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (codecSummary.isNotEmpty()) {
+                            Text(
+                                text = codecSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            SettingsGroup(stringResource(R.string.section_display)) {
+                SettingThemeMode(
+                    value = themeMode,
+                    onValueChange = viewModel::setThemeMode,
+                )
+
+                SettingChips(
+                    title = stringResource(R.string.setting_frame_rate_match),
+                    description = stringResource(R.string.setting_frame_rate_match_desc),
+                    value = frameRateMatchMode.storageValue,
+                    options = listOf(
+                        FrameRateMatchMode.OFF.storageValue to stringResource(R.string.fps_match_off),
+                        FrameRateMatchMode.SEAMLESS.storageValue to stringResource(R.string.fps_match_seamless),
+                        FrameRateMatchMode.ALWAYS.storageValue to stringResource(R.string.fps_match_always),
+                    ),
+                    onValueChange = { viewModel.setFrameRateMatchMode(FrameRateMatchMode.fromStorage(it)) }
+                )
+
+                SettingChips(
+                    title = stringResource(R.string.setting_mirror_sharpness),
+                    description = stringResource(R.string.setting_mirror_sharpness_desc),
+                    value = mirrorSharpness.storageValue,
+                    options = listOf(
+                        SharpnessMode.OFF.storageValue to stringResource(R.string.sharpness_off),
+                        SharpnessMode.LOW.storageValue to stringResource(R.string.sharpness_low),
+                        SharpnessMode.HIGH.storageValue to stringResource(R.string.sharpness_high),
+                    ),
+                    onValueChange = { viewModel.setMirrorSharpness(SharpnessMode.fromStorage(it)) }
+                )
+
+                SettingResolution(
+                    value = resolution,
+                    onValueChange = { viewModel.setResolution(it) }
+                )
+
+                SettingChipField(
+                    title = stringResource(R.string.setting_max_fps),
+                    description = stringResource(R.string.setting_max_fps_desc),
+                    value = maxFps.toString(),
+                    presets = listOf("24" to "24", "30" to "30", "60" to "60", "120" to "120"),
+                    placeholder = stringResource(R.string.setting_max_fps_placeholder),
+                    keyboardType = KeyboardType.Number,
+                    onValueChange = { it.toIntOrNull()?.let { v -> viewModel.setMaxFps(v) } }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_mirror_hdr),
+                    description = stringResource(R.string.setting_mirror_hdr_desc),
+                    checked = !enforceSdr,
+                    onCheckedChange = { viewModel.setEnforceSdr(!it) }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_overscanned),
+                    description = stringResource(R.string.setting_overscanned_desc),
+                    checked = overscanned,
+                    onCheckedChange = { viewModel.setOverscanned(it) }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_auto_fullscreen),
+                    description = stringResource(R.string.setting_auto_fullscreen_desc),
+                    checked = autoFullscreen,
+                    onCheckedChange = { viewModel.setAutoFullscreen(it) }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_oled_pixel_shift),
+                    description = stringResource(R.string.setting_oled_pixel_shift_desc),
+                    checked = oledPixelShift,
+                    onCheckedChange = { viewModel.setOledPixelShift(it) }
+                )
+            }
+
+            SettingsGroup(stringResource(R.string.section_playback)) {
+                SettingSwitch(
+                    title = stringResource(R.string.setting_prefer_highest_quality),
+                    description = stringResource(R.string.setting_prefer_highest_quality_desc),
+                    checked = preferHighestQuality,
+                    onCheckedChange = { viewModel.setPreferHighestQuality(it) }
+                )
+
+                SettingChips(
+                    title = stringResource(R.string.setting_seek_step),
+                    description = stringResource(R.string.setting_seek_step_desc),
+                    value = seekStepSeconds.toString(),
+                    options = SeekStepPolicy.PRESETS_SECONDS.map { s -> s.toString() to "${s}s" },
+                    onValueChange = { it.toIntOrNull()?.let(viewModel::setSeekStepSeconds) }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_auto_subtitles),
+                    description = stringResource(R.string.setting_auto_subtitles_desc),
+                    checked = autoSubtitles,
+                    onCheckedChange = { viewModel.setAutoSubtitles(it) }
+                )
+
+                SettingChips(
+                    title = stringResource(R.string.setting_subtitle_size),
+                    description = stringResource(R.string.setting_subtitle_size_desc),
+                    value = subtitleSize.storageValue,
+                    options = listOf(
+                        SubtitleSize.SMALL.storageValue to stringResource(R.string.size_small),
+                        SubtitleSize.MEDIUM.storageValue to stringResource(R.string.size_medium),
+                        SubtitleSize.LARGE.storageValue to stringResource(R.string.size_large),
+                    ),
+                    onValueChange = { viewModel.setSubtitleSize(SubtitleSize.fromStorage(it)) }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_tunneled_playback),
+                    description = stringResource(R.string.setting_tunneled_playback_desc),
+                    checked = tunneledPlayback,
+                    onCheckedChange = { viewModel.setTunneledPlayback(it) }
+                )
+            }
+
+            SettingsGroup(stringResource(R.string.section_decode)) {
+                SettingSwitch(
+                    title = stringResource(R.string.setting_h265),
+                    description = stringResource(R.string.setting_h265_desc),
+                    checked = h265Enabled,
+                    onCheckedChange = { viewModel.setH265Enabled(it) }
+                )
+
+                SettingSwitch(
+                    title = stringResource(R.string.setting_sw_alac),
+                    description = stringResource(R.string.setting_sw_alac_desc),
+                    checked = forceSwAlac,
+                    onCheckedChange = { viewModel.setForceSwAlac(it) }
+                )
+            }
+
             SettingsGroup(stringResource(R.string.section_server)) {
                 SettingTextField(
                     label = stringResource(R.string.setting_server_name),
@@ -116,6 +308,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     onCheckedChange = { viewModel.setRunInBackground(it) }
                 )
             }
+
             SettingsGroup(stringResource(R.string.section_connection)) {
                 SettingSwitch(
                     title = stringResource(R.string.setting_require_pin),
@@ -165,56 +358,7 @@ fun SettingsScreen(viewModel: MainViewModel) {
                     }
                 )
             }
-            SettingsGroup(stringResource(R.string.section_display)) {
-                SettingThemeMode(
-                    value = themeMode,
-                    onValueChange = viewModel::setThemeMode,
-                )
 
-                SettingSwitch(
-                    title = stringResource(R.string.setting_auto_fullscreen),
-                    description = stringResource(R.string.setting_auto_fullscreen_desc),
-                    checked = autoFullscreen,
-                    onCheckedChange = { viewModel.setAutoFullscreen(it) }
-                )
-
-                SettingResolution(
-                    value = resolution,
-                    onValueChange = { viewModel.setResolution(it) }
-                )
-
-                SettingChipField(
-                    title = stringResource(R.string.setting_max_fps),
-                    description = stringResource(R.string.setting_max_fps_desc),
-                    value = maxFps.toString(),
-                    presets = listOf("24" to "24", "30" to "30", "60" to "60", "120" to "120"),
-                    placeholder = stringResource(R.string.setting_max_fps_placeholder),
-                    keyboardType = KeyboardType.Number,
-                    onValueChange = { it.toIntOrNull()?.let { v -> viewModel.setMaxFps(v) } }
-                )
-
-                SettingSwitch(
-                    title = stringResource(R.string.setting_overscanned),
-                    description = stringResource(R.string.setting_overscanned_desc),
-                    checked = overscanned,
-                    onCheckedChange = { viewModel.setOverscanned(it) }
-                )
-            }
-            SettingsGroup(stringResource(R.string.section_decode)) {
-                SettingSwitch(
-                    title = stringResource(R.string.setting_h265),
-                    description = stringResource(R.string.setting_h265_desc),
-                    checked = h265Enabled,
-                    onCheckedChange = { viewModel.setH265Enabled(it) }
-                )
-
-                SettingSwitch(
-                    title = stringResource(R.string.setting_sw_alac),
-                    description = stringResource(R.string.setting_sw_alac_desc),
-                    checked = forceSwAlac,
-                    onCheckedChange = { viewModel.setForceSwAlac(it) }
-                )
-            }
             SettingsGroup(stringResource(R.string.section_developer)) {
                 SettingSwitch(
                     title = stringResource(R.string.setting_developer_options),
@@ -395,7 +539,6 @@ fun SettingsScreen(viewModel: MainViewModel) {
                         description = stringResource(R.string.setting_oboe_buffer_frames_desc),
                         range = 0..8192
                     )
-
 
                     SettingSwitch(
                         title = stringResource(R.string.setting_debug_overlay),

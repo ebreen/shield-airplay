@@ -22,6 +22,7 @@ class VideoPipeline {
 
     private var egl: EglCore? = null
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var boundSurface: Surface? = null
     private var winW = 0
     private var winH = 0
 
@@ -30,6 +31,8 @@ class VideoPipeline {
     private var aPos = 0
     private var aTex = 0
     private var uTexMatrix = 0
+    private var uTexelSize = 0
+    private var uSharpness = 0
     private val texMatrix = FloatArray(16)
     private var hasFrame = false
 
@@ -39,8 +42,10 @@ class VideoPipeline {
     @Volatile private var frameAvailable = false
     private var pendingDisplay: Surface? = null
     private var displayDirty = false
+    private var repaintRequested = false
     @Volatile private var videoW = 0
     @Volatile private var videoH = 0
+    @Volatile private var sharpnessStrength = SharpnessMode.LOW.strength
 
     fun start() = synchronized(lock) {
         if (running) return@synchronized
@@ -59,6 +64,12 @@ class VideoPipeline {
         videoW = w
         videoH = h
         surfaceTexture?.setDefaultBufferSize(w, h)
+    }
+
+    fun setSharpness(mode: SharpnessMode) = synchronized(lock) {
+        sharpnessStrength = mode.strength
+        repaintRequested = true
+        lock.notifyAll()
     }
 
     fun release() {
@@ -89,8 +100,9 @@ class VideoPipeline {
             var newDisplay: Surface? = null
             var displayChanged = false
             var doFrame = false
+            var doRepaint = false
             synchronized(lock) {
-                while (running && !frameAvailable && !displayDirty) lock.wait()
+                while (running && !frameAvailable && !displayDirty && !repaintRequested) lock.wait()
                 if (running && displayDirty) {
                     newDisplay = pendingDisplay
                     displayChanged = true
@@ -100,27 +112,46 @@ class VideoPipeline {
                     frameAvailable = false
                     doFrame = true
                 }
+                if (running && repaintRequested) {
+                    repaintRequested = false
+                    doRepaint = true
+                }
             }
             if (!running) break
             if (displayChanged) _bindDisplay(newDisplay)
-            if (doFrame) _consumeAndDraw()
+            if (doFrame) {
+                _consumeAndDraw()
+            } else if (doRepaint && hasFrame && window != EGL14.EGL_NO_SURFACE) {
+                egl?.makeCurrent(window)
+                _render()
+            }
         }
         _releaseGl()
     }
 
     private fun _bindDisplay(surface: Surface?) {
         val egl = egl ?: return
+        if (surface != null && surface === boundSurface && surface.isValid && window != EGL14.EGL_NO_SURFACE) {
+            // Surface resized without replacement: update viewport in place to avoid a black flash.
+            egl.makeCurrent(window)
+            winW = egl.query(window, EGL14.EGL_WIDTH)
+            winH = egl.query(window, EGL14.EGL_HEIGHT)
+            if (hasFrame) _render()
+            return
+        }
         if (window != EGL14.EGL_NO_SURFACE) {
             egl.makeCurrent()
             egl.destroySurface(window)
             window = EGL14.EGL_NO_SURFACE
         }
+        boundSurface = null
         if (surface == null || !surface.isValid) return
         window = egl.windowSurface(surface)
         if (window == EGL14.EGL_NO_SURFACE) {
             Log.w(TAG, "eglCreateWindowSurface failed: ${EGL14.eglGetError()}")
             return
         }
+        boundSurface = surface
         egl.makeCurrent(window)
         winW = egl.query(window, EGL14.EGL_WIDTH)
         winH = egl.query(window, EGL14.EGL_HEIGHT)
@@ -146,12 +177,16 @@ class VideoPipeline {
     }
 
     private fun _render() {
+        val srcW = videoW.coerceAtLeast(1)
+        val srcH = videoH.coerceAtLeast(1)
         GLES20.glViewport(0, 0, winW, winH)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTex)
         GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
+        GLES20.glUniform2f(uTexelSize, 1f / srcW, 1f / srcH)
+        GLES20.glUniform1f(uSharpness, sharpnessStrength)
         GLES20.glEnableVertexAttribArray(aPos)
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, POS)
         GLES20.glEnableVertexAttribArray(aTex)
@@ -167,6 +202,8 @@ class VideoPipeline {
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTex = GLES20.glGetAttribLocation(program, "aTex")
         uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
+        uTexelSize = GLES20.glGetUniformLocation(program, "uTexelSize")
+        uSharpness = GLES20.glGetUniformLocation(program, "uSharpness")
         val tex = IntArray(1)
         GLES20.glGenTextures(1, tex, 0)
         oesTex = tex[0]
@@ -210,6 +247,7 @@ class VideoPipeline {
         surfaceTexture = null
         inputSurface?.release()
         inputSurface = null
+        boundSurface = null
         egl?.let {
             if (window != EGL14.EGL_NO_SURFACE) it.destroySurface(window)
             it.close()
@@ -238,13 +276,32 @@ class VideoPipeline {
             "  vTex = (uTexMatrix * vec4(aTex, 0.0, 1.0)).xy;\n" +
             "}\n"
 
+        // Single-pass contrast-adaptive sharpening (CAS-style) with zero-cost bilinear fast path.
         private const val FRAG =
             "#extension GL_OES_EGL_image_external : require\n" +
             "precision mediump float;\n" +
             "varying vec2 vTex;\n" +
             "uniform samplerExternalOES sTex;\n" +
+            "uniform vec2 uTexelSize;\n" +
+            "uniform float uSharpness;\n" +
             "void main() {\n" +
-            "  gl_FragColor = texture2D(sTex, vTex);\n" +
+            "  vec4 c = texture2D(sTex, vTex);\n" +
+            "  if (uSharpness <= 0.001) {\n" +
+            "    gl_FragColor = c;\n" +
+            "    return;\n" +
+            "  }\n" +
+            "  vec3 n = texture2D(sTex, vTex + vec2(0.0, -uTexelSize.y)).rgb;\n" +
+            "  vec3 s = texture2D(sTex, vTex + vec2(0.0,  uTexelSize.y)).rgb;\n" +
+            "  vec3 w = texture2D(sTex, vTex + vec2(-uTexelSize.x, 0.0)).rgb;\n" +
+            "  vec3 e = texture2D(sTex, vTex + vec2( uTexelSize.x, 0.0)).rgb;\n" +
+            "  vec3 mn = min(min(min(n, s), min(w, e)), c.rgb);\n" +
+            "  vec3 mx = max(max(max(n, s), max(w, e)), c.rgb);\n" +
+            "  vec3 invMx = 1.0 / max(mx, vec3(0.0001));\n" +
+            "  vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) * invMx, 0.0, 1.0));\n" +
+            "  vec3 weight = -amp * (0.125 * uSharpness);\n" +
+            "  vec3 rcpW = 1.0 / (1.0 + 4.0 * weight);\n" +
+            "  vec3 sharp = clamp((c.rgb + (n + s + w + e) * weight) * rcpW, 0.0, 1.0);\n" +
+            "  gl_FragColor = vec4(sharp, c.a);\n" +
             "}\n"
     }
 }

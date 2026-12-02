@@ -13,6 +13,10 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -43,12 +47,21 @@ import io.github.jqssun.airplay.audio.VolumeBroadcast
 import io.github.jqssun.airplay.bridge.LogListener
 import io.github.jqssun.airplay.bridge.NativeBridge
 import io.github.jqssun.airplay.bridge.RaopCallbackHandler
+import io.github.jqssun.airplay.discovery.LanNetworkInfo
+import io.github.jqssun.airplay.discovery.LanStatus
 import io.github.jqssun.airplay.discovery.NsdServiceManager
 import io.github.jqssun.airplay.download.VideoDownloader
-import io.github.jqssun.airplay.renderer.CallbackGate
 import io.github.jqssun.airplay.renderer.AirPlayVideoPlayer
 import io.github.jqssun.airplay.renderer.AudioRenderer
+import io.github.jqssun.airplay.renderer.CallbackGate
+import io.github.jqssun.airplay.renderer.FrameRateMatchMode
+import io.github.jqssun.airplay.renderer.MediaTrackOption
+import io.github.jqssun.airplay.renderer.ResolutionPolicy
+import io.github.jqssun.airplay.renderer.SeekStepPolicy
+import io.github.jqssun.airplay.renderer.SharpnessMode
+import io.github.jqssun.airplay.renderer.VideoPlayerOptions
 import io.github.jqssun.airplay.renderer.VideoRenderer
+import io.github.jqssun.airplay.renderer.VideoStreamStats
 import io.github.jqssun.airplay.service.VideoSessionPolicy.Reason
 import io.github.jqssun.airplay.viewmodel.DebugInfo
 import java.net.NetworkInterface
@@ -67,6 +80,8 @@ data class VideoPlaybackInfo(
     val speed: Float = 1f,
     val skipSilence: Boolean = false,
     val buffering: Boolean = false,
+    val bufferedPositionMs: Long = 0,
+    val isLive: Boolean = false,
 )
 
 class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
@@ -130,6 +145,36 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     // container/manifest metadata
     private val _videoTitle = MutableStateFlow("")
     val videoTitle = _videoTitle.asStateFlow()
+
+    private val _videoStreamStats = MutableStateFlow(VideoStreamStats())
+    val videoStreamStats = _videoStreamStats.asStateFlow()
+
+    private val _videoAudioTracks = MutableStateFlow<List<MediaTrackOption>>(emptyList())
+    val videoAudioTracks = _videoAudioTracks.asStateFlow()
+
+    private val _videoSubtitleTracks = MutableStateFlow<List<MediaTrackOption>>(emptyList())
+    val videoSubtitleTracks = _videoSubtitleTracks.asStateFlow()
+
+    private val _videoCues = MutableStateFlow<List<String>>(emptyList())
+    val videoCues = _videoCues.asStateFlow()
+
+    private val _codecSummary = MutableStateFlow("")
+    val codecSummary = _codecSummary.asStateFlow()
+
+    private val _lanStatus = MutableStateFlow(LanStatus())
+    val lanStatus = _lanStatus.asStateFlow()
+
+    private val _discoveryRefreshCount = MutableStateFlow(0)
+    val discoveryRefreshCount = _discoveryRefreshCount.asStateFlow()
+
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastBoundPort = 0
+    private var lastRaopName = "AirPlay"
+    private var lastResolvedName = Prefs.DEF_SERVER_NAME
+    private var lastRaopTxt: Map<String, String> = emptyMap()
+    private var lastAirplayTxt: Map<String, String> = emptyMap()
+    private var lastAdvertiseAudio = Prefs.DEF_ADVERTISE_AUDIO
+    private val _discoveryRefreshRunnable = Runnable { _reRegisterDiscovery() }
 
     // recent /playback-info polls with no playback = pending video; polls start ~1s before /play
     @Volatile private var _lastVideoPollAt = 0L
@@ -254,10 +299,10 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                     if (_videoPlaybackActive.value) stopVideoPlayback()
                 }
                 override fun onFastForward() {
-                    if (_videoPlaybackActive.value) airPlayVideoPlayer.seekBy(VIDEO_SEEK_STEP_MS)
+                    if (_videoPlaybackActive.value) airPlayVideoPlayer.seekBy(_seekStepMs())
                 }
                 override fun onRewind() {
-                    if (_videoPlaybackActive.value) airPlayVideoPlayer.seekBy(-VIDEO_SEEK_STEP_MS)
+                    if (_videoPlaybackActive.value) airPlayVideoPlayer.seekBy(-_seekStepMs())
                 }
                 override fun onSeekTo(pos: Long) {
                     if (_videoPlaybackActive.value) airPlayVideoPlayer.scrub(pos / 1000f)
@@ -315,6 +360,14 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         airPlayVideoPlayer.onTitle = { _videoTitle.value = it ?: "" }
         airPlayVideoPlayer.onEnded = { _decideVideoSession(Reason.PLAYER_ENDED) }
         airPlayVideoPlayer.onUnrecoverableError = { _decideVideoSession(Reason.PLAYER_ERROR_UNRECOVERABLE) }
+        airPlayVideoPlayer.onStreamStats = { _videoStreamStats.value = it }
+        airPlayVideoPlayer.onTracksChanged = { audio, subs ->
+            _videoAudioTracks.value = audio
+            _videoSubtitleTracks.value = subs
+        }
+        airPlayVideoPlayer.onCues = { _videoCues.value = it }
+        airPlayVideoPlayer.updateOptions(_readVideoPlayerOptions())
+        _lanStatus.value = LanNetworkInfo.current(this)
         airPlayVideoPlayer.onPlaybackInfo = { snapshot ->
             if (nativeHandle != 0L) {
                 NativeBridge.nativeUpdatePlaybackInfo(nativeHandle, _videoGeneration, snapshot.position, snapshot.duration, snapshot.rate, snapshot.ready, snapshot.buffering)
@@ -328,6 +381,8 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
                     speed = snapshot.speed,
                     skipSilence = snapshot.skipSilence,
                     buffering = snapshot.buffering,
+                    bufferedPositionMs = snapshot.bufferedPositionMs,
+                    isLive = snapshot.isLive,
                 )
             }
         }
@@ -414,6 +469,9 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         videoRenderer.benchmarkLog = prefs.getBoolean(Prefs.BENCHMARK_LOG, Prefs.DEF_BENCHMARK_LOG)
         videoRenderer.benchmarkLogCallback = { msg -> logCallback?.invoke(msg) }
         videoRenderer.scheduledOutputBufferRelease = prefs.getBoolean(Prefs.SCHEDULED_OUTPUT_BUFFER_RELEASE, Prefs.DEF_SCHEDULED_OUTPUT_BUFFER_RELEASE)
+        videoRenderer.setSharpness(SharpnessMode.fromStorage(prefs.getString(Prefs.MIRROR_SHARPNESS, Prefs.DEF_MIRROR_SHARPNESS)))
+        _codecSummary.value = videoRenderer.codecSummary()
+        airPlayVideoPlayer.updateOptions(_readVideoPlayerOptions())
         NativeBridge.nativeSetH265Enabled(nativeHandle, h265)
         NativeBridge.nativeSetCodecs(nativeHandle, alac, aac)
         val advertiseVideo = prefs.getBoolean(Prefs.ADVERTISE_VIDEO, Prefs.DEF_ADVERTISE_VIDEO)
@@ -448,11 +506,21 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         val airplayTxt = NativeBridge.nativeGetAirplayTxtRecords(nativeHandle) ?: emptyMap()
         val raopName = NativeBridge.nativeGetRaopServiceName(nativeHandle) ?: "AirPlay"
         val resolvedName = NativeBridge.nativeGetServerName(nativeHandle) ?: effectiveName
+        val advAudio = prefs.getBoolean(Prefs.ADVERTISE_AUDIO, Prefs.DEF_ADVERTISE_AUDIO)
 
-        if (prefs.getBoolean(Prefs.ADVERTISE_AUDIO, Prefs.DEF_ADVERTISE_AUDIO)) {
+        lastBoundPort = port
+        lastRaopName = raopName
+        lastResolvedName = resolvedName
+        lastRaopTxt = raopTxt
+        lastAirplayTxt = airplayTxt
+        lastAdvertiseAudio = advAudio
+
+        if (advAudio) {
             nsdManager?.registerRaop(raopName, port, raopTxt)
         }
         nsdManager?.registerAirplay(resolvedName, port, airplayTxt)
+        _lanStatus.value = LanNetworkInfo.current(this)
+        _registerNetworkCallback()
 
         _serverState.value = ServerState.RUNNING
         if (ensureServiceStarted) {
@@ -460,6 +528,99 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         }
         promoteToForeground()
         log("Server started on port $port")
+    }
+
+    private fun _seekStepMs(): Long =
+        SeekStepPolicy.toMillis(prefs.getInt(Prefs.SEEK_STEP_SECONDS, Prefs.DEF_SEEK_STEP_SECONDS))
+
+    private fun _readVideoPlayerOptions() = VideoPlayerOptions(
+        preferHighestQuality = prefs.getBoolean(Prefs.PREFER_HIGHEST_QUALITY, Prefs.DEF_PREFER_HIGHEST_QUALITY),
+        tunneledPlayback = prefs.getBoolean(Prefs.TUNNELED_PLAYBACK, Prefs.DEF_TUNNELED_PLAYBACK),
+        frameRateMatchMode = FrameRateMatchMode.fromStorage(prefs.getString(Prefs.FRAME_RATE_MATCH, Prefs.DEF_FRAME_RATE_MATCH)),
+        autoSubtitles = prefs.getBoolean(Prefs.AUTO_SUBTITLES, Prefs.DEF_AUTO_SUBTITLES),
+    )
+
+    private fun _registerNetworkCallback() {
+        _unregisterNetworkCallback()
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        var initial = true
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                _mainHandler.post {
+                    _lanStatus.value = LanNetworkInfo.current(this@AirPlayService)
+                    if (initial) {
+                        initial = false
+                        return@post
+                    }
+                    _scheduleDiscoveryRefresh()
+                }
+            }
+            override fun onLost(network: Network) {
+                _mainHandler.post {
+                    _lanStatus.value = LanNetworkInfo.current(this@AirPlayService)
+                }
+            }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                _mainHandler.post {
+                    _lanStatus.value = LanNetworkInfo.current(this@AirPlayService)
+                }
+            }
+        }
+        val req = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        runCatching {
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun _unregisterNetworkCallback() {
+        _mainHandler.removeCallbacks(_discoveryRefreshRunnable)
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        }
+    }
+
+    private fun _scheduleDiscoveryRefresh() {
+        if (_serverState.value != ServerState.RUNNING) return
+        _mainHandler.removeCallbacks(_discoveryRefreshRunnable)
+        _mainHandler.postDelayed(_discoveryRefreshRunnable, DISCOVERY_REFRESH_DEBOUNCE_MS)
+    }
+
+    private fun _reRegisterDiscovery() {
+        if (_serverState.value != ServerState.RUNNING || lastBoundPort <= 0) return
+        val mgr = nsdManager ?: return
+        mgr.unregisterAll()
+        if (lastAdvertiseAudio) {
+            mgr.registerRaop(lastRaopName, lastBoundPort, lastRaopTxt)
+        }
+        mgr.registerAirplay(lastResolvedName, lastBoundPort, lastAirplayTxt)
+        _lanStatus.value = LanNetworkInfo.current(this)
+        _discoveryRefreshCount.value++
+        log("mDNS discovery refreshed")
+    }
+
+    fun refreshDiscovery() {
+        _mainHandler.post { _reRegisterDiscovery() }
+    }
+
+    fun setMirrorSharpness(mode: SharpnessMode) {
+        videoRenderer.setSharpness(mode)
+    }
+
+    fun updateVideoPlayerOptions(options: VideoPlayerOptions) {
+        airPlayVideoPlayer.updateOptions(options)
+    }
+
+    fun selectVideoAudioTrack(option: MediaTrackOption) {
+        airPlayVideoPlayer.selectAudioTrack(option)
+    }
+
+    fun selectVideoSubtitleTrack(option: MediaTrackOption?) {
+        airPlayVideoPlayer.selectSubtitleTrack(option)
     }
 
     private fun _orientationFollowsDevice(): Boolean =
@@ -475,9 +636,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         val (rawW, rawH) = realDisplaySize()
         val device = if (portrait != rawH >= rawW) rawH to rawW else rawW to rawH
         if (res == "portrait" || res == "landscape") return device
-        val (w, h) = if (res.contains("x")) {
-            res.split("x").let { it[0].toInt() to it[1].toInt() }
-        } else device
+        val (w, h) = ResolutionPolicy.parseCustomResolution(res) ?: device
         if (!clamp) return w to h
         // strict decoders black-screen past their limits; advertised size is only upper bound for senders
         val (maxW, maxH) = videoRenderer.maxResolution()
@@ -496,6 +655,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
     }
 
     private fun _failStart() {
+        _unregisterNetworkCallback()
         audioRenderer.detachEngine()
         if (nativeHandle != 0L) {
             NativeBridge.nativeDestroy(nativeHandle)
@@ -516,6 +676,7 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         // Invalidate queued native work before joining/destroying the native server.
         _serverState.value = ServerState.STOPPED
         _serverCallbacks.invalidate()
+        _unregisterNetworkCallback()
         _decideVideoSession(Reason.SERVER_STOP)
         _clearVideoHold()
         audioRenderer.detachEngine()
@@ -1233,5 +1394,6 @@ class AirPlayService : LifecycleService(), RaopCallbackHandler, LogListener {
         const val LOCAL_PAUSE_REMOTE_STOP_GRACE_MS = 2_000L
 
         private const val AUDIO_CONFIG_DEBOUNCE_MS = 500L
+        private const val DISCOVERY_REFRESH_DEBOUNCE_MS = 1_500L
     }
 }

@@ -33,7 +33,7 @@ class VideoRenderer(ctx: Context) {
 
     var enforceSdr = true
     var keyAllowFrameDrop = true
-    var scheduledOutputBufferRelease = true
+    var scheduledOutputBufferRelease = false
     var benchmarkLog = false
     var benchmarkLogCallback: ((String) -> Unit)? = null
     private var _framesThisSec = 0
@@ -43,14 +43,17 @@ class VideoRenderer(ctx: Context) {
     private var _frameIntervalIdx = 0
     private var _frameIntervalCount = 0
     private var _lastOutputFrameNs = 0L
-    // anchors that map decoder PTS (us) to System.nanoTime() for scheduled rendering
-    private var _ptsBaseUs = Long.MIN_VALUE
-    private var _wallBaseNs = 0L
+    // drift-guarded anchor state mapping decoder PTS (us) to System.nanoTime()
+    private var _pacingState = FramePacingPolicy.State()
 
     fun setResolution(w: Int, h: Int) {
         videoWidth = w
         videoHeight = h
         pipeline.setVideoSize(w, h)
+    }
+
+    fun setSharpness(mode: SharpnessMode) {
+        pipeline.setSharpness(mode)
     }
 
     // doesn't restart codec; decoder renders into pipeline's own persistent surface
@@ -73,14 +76,20 @@ class VideoRenderer(ctx: Context) {
         hevcDecoder != null
     }
 
-    // unknown limits default to 1080p
-    fun maxResolution(): Pair<Int, Int> =
-        listOfNotNull(avcDecoder?.let { it to DecoderSelector.AVC }, hevcDecoder?.let { it to DecoderSelector.HEVC })
-            .map { (info, mime) ->
-                runCatching { info.videoCaps(mime).let { it.supportedWidths.upper to it.supportedHeights.upper } }
-                    .getOrDefault(1920 to 1080)
-            }
-            .reduceOrNull { (w1, h1), (w2, h2) -> minOf(w1, w2) to minOf(h1, h2) } ?: (1920 to 1080)
+    fun maxResolution(): Pair<Int, Int> {
+        val avcMax = avcDecoder?.let { info ->
+            runCatching { info.videoCaps(DecoderSelector.AVC).let { it.supportedWidths.upper to it.supportedHeights.upper } }.getOrNull()
+        }
+        val hevcMax = hevcDecoder?.let { info ->
+            runCatching { info.videoCaps(DecoderSelector.HEVC).let { it.supportedWidths.upper to it.supportedHeights.upper } }.getOrNull()
+        }
+        return ResolutionPolicy.effectiveMaxResolution(avcMax, hevcMax)
+    }
+
+    fun codecSummary(): String = buildList {
+        if (hevcDecoder != null) add("HEVC HW")
+        if (avcDecoder != null) add("H.264 HW")
+    }.joinToString(" · ")
 
     // codec per mirror session; pipeline persists across sessions
     fun startSession() = synchronized(lock) { _resetStats() }
@@ -164,19 +173,28 @@ class VideoRenderer(ctx: Context) {
     }
 
     private fun _isKeyframe(data: ByteArray, isH265: Boolean): Boolean {
-        if (data.size < 5) return false
+        val len = data.size
+        if (len < 4) return false
         var i = 0
-        while (i <= data.size - 5) {
-            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() &&
-                data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte()) {
-                val key = if (isH265) {
-                    val type = (data[i + 4].toInt() shr 1) and 0x3F
-                    type == 19 || type == 20 || type == 21 || type == 32 || type == 33
-                } else {
-                    val type = data[i + 4].toInt() and 0x1F
-                    type == 5 || type == 7
+        while (i <= len - 4) {
+            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte()) {
+                val nalPos = when {
+                    data[i + 2] == 1.toByte() -> i + 3
+                    i + 4 < len && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> i + 4
+                    else -> -1
                 }
-                if (key) return true
+                if (nalPos in 0 until len) {
+                    val key = if (isH265) {
+                        val type = (data[nalPos].toInt() shr 1) and 0x3F
+                        type == 19 || type == 20 || type == 21 || type == 32 || type == 33
+                    } else {
+                        val type = data[nalPos].toInt() and 0x1F
+                        type == 5 || type == 7
+                    }
+                    if (key) return true
+                    i = nalPos
+                    continue
+                }
             }
             i++
         }
@@ -252,8 +270,7 @@ class VideoRenderer(ctx: Context) {
         _frameIntervalIdx = 0
         _frameIntervalCount = 0
         _lastOutputFrameNs = 0L
-        _ptsBaseUs = Long.MIN_VALUE
-        _wallBaseNs = 0L
+        _pacingState = FramePacingPolicy.State()
         codec?.let {
             try {
                 it.stop()
@@ -271,13 +288,13 @@ class VideoRenderer(ctx: Context) {
             if (idx < 0) break
             _recordOutputFrameTime()
             if (scheduledOutputBufferRelease) {
-                // schedule frame at VSYNC matching its NTP presentation time
-                val ptsUs = info.presentationTimeUs
-                if (_ptsBaseUs == Long.MIN_VALUE) {
-                    _ptsBaseUs = ptsUs
-                    _wallBaseNs = System.nanoTime()
-                }
-                c.releaseOutputBuffer(idx, _wallBaseNs + (ptsUs - _ptsBaseUs) * 1000L)
+                val decision = FramePacingPolicy.schedule(
+                    ptsUs = info.presentationTimeUs,
+                    nowNs = System.nanoTime(),
+                    state = _pacingState,
+                )
+                _pacingState = decision.nextState
+                c.releaseOutputBuffer(idx, decision.releaseTimestampNs)
             } else {
                 c.releaseOutputBuffer(idx, true)
             }

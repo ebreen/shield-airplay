@@ -13,22 +13,22 @@ Release downloads include the APK, corresponding source, and SHA-256 checksums. 
 
 ## What it does
 
-- **Cast video:** AirPlay URL/HLS playback with TV-remote pause, resume, and seeking.
-- **Mirror your screen:** iPhone, iPad, and Mac screen mirroring with H.264/HEVC decoding.
-- **Play music:** AAC and ALAC audio, artwork, metadata, and media-session controls.
-- **Fit your TV:** D-pad navigation, clear focus indicators, Picture-in-Picture, and persistent light/dark themes.
-- **Stay available:** optional PIN protection, boot startup, and background receiver operation.
+- **Cast 4K video:** AirPlay URL/HLS playback with fast-start 4K buffering, auto frame-rate matching (`24p`/`25p`/`50p`/`60p`), live subtitles, audio track switching, stream quality badges, and TV-remote controls.
+- **Mirror your screen:** iPhone, iPad, and Mac screen mirroring with H.264/HEVC hardware decoding, 4K HEVC support, optional HDR passthrough, and GLES Contrast-Adaptive Sharpening (CAS).
+- **Play music:** AAC and ALAC audio, artwork-tinted lounge mode (including fullscreen), metadata, and media-session controls.
+- **Fit your 4K TV:** D-pad navigation, live display/HDR/network capability bar, Stats HUD, OLED pixel shift, Picture-in-Picture, and persistent light/dark themes.
+- **Stay available:** optional PIN protection, boot startup, automatic mDNS discovery recovery on network changes, and background receiver operation.
 
-### Latest update: 2.0.1
+### Latest update: 2.1.0
 
-The receiver now sends playback-state changes back to the AirPlay sender instead of relying only on sender polling. TV-remote long-pause/resume was manually confirmed on NVIDIA Shield after installing this update. See the [release notes](https://github.com/ebreen/shield-airplay/releases/tag/v2.0.1-shield) for scope and verification details.
+4K TV overhaul adding auto HDMI/seamless frame-rate matching, GLES CAS mirroring sharpness, 4K HEVC resolution handling, fast-start Media3 buffering, live subtitle rendering and audio/subtitle track selection, a live Stats HUD for AirPlay video and mirroring, reactive ViewModel updates with non-blocking log persistence, automatic mDNS discovery refresh, fullscreen music lounge, and OLED pixel shift. See the [release notes](https://github.com/ebreen/shield-airplay/releases/tag/v2.1.0-shield) for details.
 
 ## Install
 
-1. Download `Shield-AirPlay-2.0.1-shield.apk` from Releases and sideload it with a file manager, or use ADB:
+1. Download `Shield-AirPlay-2.1.0-shield.apk` from Releases and sideload it with a file manager, or use ADB:
 
    ```bash
-   adb install -r Shield-AirPlay-2.0.1-shield.apk
+   adb install -r Shield-AirPlay-2.1.0-shield.apk
    ```
 
 2. Open **Shield AirPlay**. Allow **Display over other apps** if you want incoming casts to open automatically.

@@ -10,24 +10,37 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
+import dagger.hilt.android.lifecycle.HiltViewModel
+import io.github.jqssun.airplay.DisplayCapabilities
 import io.github.jqssun.airplay.Prefs
 import io.github.jqssun.airplay.audio.TrackInfo
+import io.github.jqssun.airplay.discovery.LanNetworkInfo
+import io.github.jqssun.airplay.discovery.LanStatus
+import io.github.jqssun.airplay.displayCapabilities
+import io.github.jqssun.airplay.renderer.FrameRateMatchMode
+import io.github.jqssun.airplay.renderer.MediaTrackOption
+import io.github.jqssun.airplay.renderer.SeekStepPolicy
+import io.github.jqssun.airplay.renderer.SharpnessMode
+import io.github.jqssun.airplay.renderer.SubtitleSize
+import io.github.jqssun.airplay.renderer.VideoPlayerOptions
+import io.github.jqssun.airplay.renderer.VideoStreamStats
 import io.github.jqssun.airplay.service.AirPlayService
 import io.github.jqssun.airplay.service.AirPlayService.ServerState
 import io.github.jqssun.airplay.ui.theme.ThemeMode
-import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import javax.inject.Inject
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
-import java.io.File
-import kotlin.math.abs
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import javax.inject.Inject
 
 data class AudioDebug(
     val backlogMs: Int,
@@ -58,11 +71,11 @@ data class DebugInfo(
 ) {
     val bitrateStr: String get() {
         val kbps = videoBitrate / 1000
-        return if (kbps >= 1000) "${"%.1f".format(kbps / 1000.0)} Mbps" else "$kbps Kbps"
+        return if (kbps >= 1000) "${"%.1f".format(Locale.US, kbps / 1000.0)} Mbps" else "$kbps Kbps"
     }
     val jitterStr: String get() {
         return if (framePacingJitterUs >= 1000) {
-            "${"%.1f".format(framePacingJitterUs / 1000.0)} ms"
+            "${"%.1f".format(Locale.US, framePacingJitterUs / 1000.0)} ms"
         } else {
             "$framePacingJitterUs us"
         }
@@ -76,6 +89,7 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     private val logFile = File(app.filesDir, "airplay_logs.txt")
     private val audioManager = app.getSystemService(AudioManager::class.java)
     private var service: AirPlayService? = null
+    private var serviceSyncJob: Job? = null
     val dacpPlayer: Player? get() = service?.dacpPlayer
 
     fun audioVolumeUp() {
@@ -107,6 +121,19 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
 
     private val _serverName = MutableStateFlow(prefs.getString(Prefs.SERVER_NAME, Prefs.DEF_SERVER_NAME)!!)
     val serverName: StateFlow<String> = _serverName.asStateFlow()
+
+    // Display & hardware capabilities
+    private val _displayCapabilities = MutableStateFlow(app.displayCapabilities())
+    val displayCapabilities: StateFlow<DisplayCapabilities> = _displayCapabilities.asStateFlow()
+
+    private val _codecSummary = MutableStateFlow("")
+    val codecSummary: StateFlow<String> = _codecSummary.asStateFlow()
+
+    private val _lanStatus = MutableStateFlow(LanNetworkInfo.current(app))
+    val lanStatus: StateFlow<LanStatus> = _lanStatus.asStateFlow()
+
+    private val _discoveryRefreshCount = MutableStateFlow(0)
+    val discoveryRefreshCount: StateFlow<Int> = _discoveryRefreshCount.asStateFlow()
 
     // settings
     private val _serverPort = MutableStateFlow(prefs.getInt(Prefs.SERVER_PORT, Prefs.DEF_SERVER_PORT))
@@ -195,6 +222,48 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     )
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
 
+    // 4K TV picture, playback, subtitles, and OLED care
+    private val _frameRateMatchMode = MutableStateFlow(
+        FrameRateMatchMode.fromStorage(prefs.getString(Prefs.FRAME_RATE_MATCH, Prefs.DEF_FRAME_RATE_MATCH))
+    )
+    val frameRateMatchMode: StateFlow<FrameRateMatchMode> = _frameRateMatchMode.asStateFlow()
+
+    private val _mirrorSharpness = MutableStateFlow(
+        SharpnessMode.fromStorage(prefs.getString(Prefs.MIRROR_SHARPNESS, Prefs.DEF_MIRROR_SHARPNESS))
+    )
+    val mirrorSharpness: StateFlow<SharpnessMode> = _mirrorSharpness.asStateFlow()
+
+    private val _preferHighestQuality = MutableStateFlow(
+        prefs.getBoolean(Prefs.PREFER_HIGHEST_QUALITY, Prefs.DEF_PREFER_HIGHEST_QUALITY)
+    )
+    val preferHighestQuality: StateFlow<Boolean> = _preferHighestQuality.asStateFlow()
+
+    private val _tunneledPlayback = MutableStateFlow(
+        prefs.getBoolean(Prefs.TUNNELED_PLAYBACK, Prefs.DEF_TUNNELED_PLAYBACK)
+    )
+    val tunneledPlayback: StateFlow<Boolean> = _tunneledPlayback.asStateFlow()
+
+    private val _seekStepSeconds = MutableStateFlow(
+        SeekStepPolicy.sanitizeSeconds(prefs.getInt(Prefs.SEEK_STEP_SECONDS, Prefs.DEF_SEEK_STEP_SECONDS))
+    )
+    val seekStepSeconds: StateFlow<Int> = _seekStepSeconds.asStateFlow()
+    val seekStepMs: Long get() = SeekStepPolicy.toMillis(_seekStepSeconds.value)
+
+    private val _subtitleSize = MutableStateFlow(
+        SubtitleSize.fromStorage(prefs.getString(Prefs.SUBTITLE_SIZE, Prefs.DEF_SUBTITLE_SIZE))
+    )
+    val subtitleSize: StateFlow<SubtitleSize> = _subtitleSize.asStateFlow()
+
+    private val _autoSubtitles = MutableStateFlow(
+        prefs.getBoolean(Prefs.AUTO_SUBTITLES, Prefs.DEF_AUTO_SUBTITLES)
+    )
+    val autoSubtitles: StateFlow<Boolean> = _autoSubtitles.asStateFlow()
+
+    private val _oledPixelShift = MutableStateFlow(
+        prefs.getBoolean(Prefs.OLED_PIXEL_SHIFT, Prefs.DEF_OLED_PIXEL_SHIFT)
+    )
+    val oledPixelShift: StateFlow<Boolean> = _oledPixelShift.asStateFlow()
+
     // debug
     private val _debugEnabled = MutableStateFlow(prefs.getBoolean(Prefs.DEBUG_ENABLED, Prefs.DEF_DEBUG_ENABLED))
     val debugEnabled: StateFlow<Boolean> = _debugEnabled.asStateFlow()
@@ -232,8 +301,6 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     val videoSessionPending: StateFlow<Boolean> = _videoSessionPending.asStateFlow()
 
     // airplay video transport overlay state
-
-    // bumping the tick shows the overlay and restarts its auto-hide timer
     private val _videoOverlayTick = MutableStateFlow(0L)
     val videoOverlayTick: StateFlow<Long> = _videoOverlayTick.asStateFlow()
 
@@ -242,6 +309,12 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
 
     private val _videoDurationMs = MutableStateFlow(0L)
     val videoDurationMs: StateFlow<Long> = _videoDurationMs.asStateFlow()
+
+    private val _videoBufferedPositionMs = MutableStateFlow(0L)
+    val videoBufferedPositionMs: StateFlow<Long> = _videoBufferedPositionMs.asStateFlow()
+
+    private val _videoIsLive = MutableStateFlow(false)
+    val videoIsLive: StateFlow<Boolean> = _videoIsLive.asStateFlow()
 
     private val _videoPlaybackAspect = MutableStateFlow(16f / 9f)
     val videoPlaybackAspect: StateFlow<Float> = _videoPlaybackAspect.asStateFlow()
@@ -257,6 +330,18 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
 
     private val _videoLocation = MutableStateFlow<String?>(null)
     val videoLocation: StateFlow<String?> = _videoLocation.asStateFlow()
+
+    private val _videoStreamStats = MutableStateFlow(VideoStreamStats())
+    val videoStreamStats: StateFlow<VideoStreamStats> = _videoStreamStats.asStateFlow()
+
+    private val _videoAudioTracks = MutableStateFlow<List<MediaTrackOption>>(emptyList())
+    val videoAudioTracks: StateFlow<List<MediaTrackOption>> = _videoAudioTracks.asStateFlow()
+
+    private val _videoSubtitleTracks = MutableStateFlow<List<MediaTrackOption>>(emptyList())
+    val videoSubtitleTracks: StateFlow<List<MediaTrackOption>> = _videoSubtitleTracks.asStateFlow()
+
+    private val _videoCues = MutableStateFlow<List<String>>(emptyList())
+    val videoCues: StateFlow<List<String>> = _videoCues.asStateFlow()
 
     // optimistic for instant icon feedback, re-synced from the delayed snapshot
     private val _videoPlaying = MutableStateFlow(true)
@@ -286,71 +371,91 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
     private val _trackInfo = MutableStateFlow(TrackInfo())
     val trackInfo: StateFlow<TrackInfo> = _trackInfo.asStateFlow()
 
-
-    // logs
+    // logs: bounded ring buffer with debounced background disk persistence
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
     private val _logLock = Any()
-    private val _logList = mutableListOf<String>()
+    private val _logList = ArrayDeque<String>(MAX_LOG_LINES)
+    private var _logPersistJob: Job? = null
     private val _dateFmt = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue() = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
     }
 
     init {
-        loadPersistedLogs()
+        loadPersistedLogsAsync()
     }
 
     fun addLog(msg: String) {
         val line = "${_dateFmt.get()!!.format(Date())} $msg"
         val snapshot: List<String>
         synchronized(_logLock) {
-            _logList.add(line)
-            while (_logList.size > 9999) _logList.removeAt(0)
-            persistLogsLocked()
+            if (_logList.size >= MAX_LOG_LINES) _logList.removeFirst()
+            _logList.addLast(line)
             snapshot = _logList.toList()
         }
         _logs.value = snapshot
+        _scheduleLogPersist()
+    }
+
+    private fun _scheduleLogPersist() {
+        if (_logPersistJob?.isActive == true) return
+        _logPersistJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(LOG_PERSIST_DEBOUNCE_MS)
+            _flushLogsToDisk()
+        }
+    }
+
+    private fun _flushLogsToDisk() {
+        val text = synchronized(_logLock) { _logList.joinToString("\n") }
+        runCatching { logFile.writeText(text) }
     }
 
     fun clearLogs() {
+        _logPersistJob?.cancel()
         synchronized(_logLock) {
             _logList.clear()
-            runCatching { logFile.delete() }
         }
         _logs.value = emptyList()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { logFile.delete() }
+        }
     }
 
     fun exportLogs() {
         val ctx = getApplication<Application>()
-        val file = File(ctx.cacheDir, "airplay_logs.txt")
-        file.writeText(_logList.joinToString("\n"))
-        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val text = synchronized(_logLock) { _logList.joinToString("\n") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = File(ctx.cacheDir, "airplay_logs.txt")
+            runCatching { file.writeText(text) }.onSuccess {
+                val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val chooserTitle = ctx.getString(io.github.jqssun.airplay.R.string.export_logs_chooser_title)
+                ctx.startActivity(Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
         }
-        val chooserTitle = ctx.getString(io.github.jqssun.airplay.R.string.export_logs_chooser_title)
-        ctx.startActivity(Intent.createChooser(intent, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private fun loadPersistedLogs() {
-        val snapshot: List<String>
-        synchronized(_logLock) {
+    private fun loadPersistedLogsAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
             val restored = runCatching {
-                if (logFile.exists()) logFile.readLines().takeLast(9999) else emptyList()
+                if (logFile.exists()) logFile.readLines().takeLast(MAX_LOG_LINES) else emptyList()
             }.getOrDefault(emptyList())
-            _logList.clear()
-            _logList.addAll(restored)
-            snapshot = _logList.toList()
+            val snapshot = synchronized(_logLock) {
+                val existing = _logList.toList()
+                _logList.clear()
+                (restored + existing).takeLast(MAX_LOG_LINES).forEach { _logList.addLast(it) }
+                _logList.toList()
+            }
+            _logs.value = snapshot
         }
-        _logs.value = snapshot
     }
 
-    private fun persistLogsLocked() {
-        runCatching {
-            logFile.writeText(_logList.joinToString("\n"))
-        }
+    fun refreshDisplayCapabilities() {
+        _displayCapabilities.value = getApplication<Application>().displayCapabilities()
     }
 
     // settings setters
@@ -366,6 +471,17 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
                 svc.startServer(_serverName.value)
             }
         }
+    }
+
+    private fun _pushVideoPlayerOptions() {
+        service?.updateVideoPlayerOptions(
+            VideoPlayerOptions(
+                preferHighestQuality = _preferHighestQuality.value,
+                tunneledPlayback = _tunneledPlayback.value,
+                frameRateMatchMode = _frameRateMatchMode.value,
+                autoSubtitles = _autoSubtitles.value,
+            )
+        )
     }
 
     fun setServerPort(port: Int) { _serverPort.value = port; prefs.edit().putInt(Prefs.SERVER_PORT, port).apply(); _applyByServerRestart() }
@@ -419,7 +535,51 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         _themeMode.value = v
         prefs.edit().putString(Prefs.THEME_MODE, v.storageValue).apply()
     }
-    fun setDebugEnabled(v: Boolean) { _debugEnabled.value = v; prefs.edit().putBoolean(Prefs.DEBUG_ENABLED, v).apply() }
+    fun setFrameRateMatchMode(v: FrameRateMatchMode) {
+        _frameRateMatchMode.value = v
+        prefs.edit().putString(Prefs.FRAME_RATE_MATCH, v.storageValue).apply()
+        _pushVideoPlayerOptions()
+    }
+    fun setMirrorSharpness(v: SharpnessMode) {
+        _mirrorSharpness.value = v
+        prefs.edit().putString(Prefs.MIRROR_SHARPNESS, v.storageValue).apply()
+        service?.setMirrorSharpness(v)
+    }
+    fun cycleMirrorSharpness() = setMirrorSharpness(_mirrorSharpness.value.next())
+    fun setPreferHighestQuality(v: Boolean) {
+        _preferHighestQuality.value = v
+        prefs.edit().putBoolean(Prefs.PREFER_HIGHEST_QUALITY, v).apply()
+        _pushVideoPlayerOptions()
+    }
+    fun setTunneledPlayback(v: Boolean) {
+        _tunneledPlayback.value = v
+        prefs.edit().putBoolean(Prefs.TUNNELED_PLAYBACK, v).apply()
+        _pushVideoPlayerOptions()
+    }
+    fun setSeekStepSeconds(v: Int) {
+        val clean = SeekStepPolicy.sanitizeSeconds(v)
+        _seekStepSeconds.value = clean
+        prefs.edit().putInt(Prefs.SEEK_STEP_SECONDS, clean).apply()
+    }
+    fun setSubtitleSize(v: SubtitleSize) {
+        _subtitleSize.value = v
+        prefs.edit().putString(Prefs.SUBTITLE_SIZE, v.storageValue).apply()
+    }
+    fun setAutoSubtitles(v: Boolean) {
+        _autoSubtitles.value = v
+        prefs.edit().putBoolean(Prefs.AUTO_SUBTITLES, v).apply()
+        _pushVideoPlayerOptions()
+    }
+    fun setOledPixelShift(v: Boolean) {
+        _oledPixelShift.value = v
+        prefs.edit().putBoolean(Prefs.OLED_PIXEL_SHIFT, v).apply()
+    }
+    fun setDebugEnabled(v: Boolean) {
+        _debugEnabled.value = v
+        prefs.edit().putBoolean(Prefs.DEBUG_ENABLED, v).apply()
+        if (v) service?.let { _debugInfo.value = it.collectDebugInfo() }
+    }
+    fun toggleDebugOverlay() = setDebugEnabled(!_debugEnabled.value)
     fun setDeveloperOptions(v: Boolean) {
         _developerOptions.value = v
         prefs.edit().putBoolean(Prefs.DEVELOPER_OPTIONS, v).apply()
@@ -444,13 +604,106 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         prefs.edit().putInt(Prefs.OBOE_BUFFER_FRAMES, value).apply()
     }
 
-    // service binding
+    // service binding — reactive Flow mirroring replaces 200ms idle polling
     fun bindService(svc: AirPlayService) {
         service = svc
-        updateFromService()
+        serviceSyncJob?.cancel()
+        serviceSyncJob = viewModelScope.launch {
+            launch { svc.serverState.collect { _serverState.value = it } }
+            launch { svc.connectionCount.collect { _connectionCount.value = it } }
+            launch { svc.videoAspect.collect { _videoAspect.value = it } }
+            launch { svc.videoResolution.collect { _videoResolution.value = it } }
+            launch { svc.audioOnly.collect { _audioOnly.value = it } }
+            launch { svc.mirroringActive.collect { _mirroringActive.value = it } }
+            launch { svc.trackInfo.collect { _trackInfo.value = it } }
+            launch { svc.videoSessionHeld.collect { _videoSessionHeld.value = it } }
+            launch { svc.videoPlaybackAspect.collect { _videoPlaybackAspect.value = it } }
+            launch { svc.videoPlaybackSize.collect { _videoPlaybackSize.value = it } }
+            launch { svc.videoLocation.collect { _videoLocation.value = it } }
+            launch { svc.videoStreamStats.collect { _videoStreamStats.value = it } }
+            launch { svc.videoAudioTracks.collect { _videoAudioTracks.value = it } }
+            launch { svc.videoSubtitleTracks.collect { _videoSubtitleTracks.value = it } }
+            launch { svc.videoCues.collect { _videoCues.value = it } }
+            launch { svc.codecSummary.collect { _codecSummary.value = it } }
+            launch { svc.lanStatus.collect { _lanStatus.value = it } }
+            launch { svc.discoveryRefreshCount.collect { _discoveryRefreshCount.value = it } }
+            launch { svc.videoDownloader.progress.collect { _videoDownloadProgress.value = it } }
+            launch {
+                combine(svc.videoTitle, svc.trackInfo) { vt, track ->
+                    vt.ifEmpty { track.title }
+                }.collect { _videoTitle.value = it }
+            }
+            launch {
+                svc.videoPlaySeq.collect { playSeq ->
+                    if (playSeq != _lastVideoPlaySeq) {
+                        _lastVideoPlaySeq = playSeq
+                        _videoPlaying.value = true
+                        _videoActionAt = 0
+                        _videoOverlayTick.value = 0
+                        _videoSpeed.value = 1f
+                        _videoSkipSilence.value = false
+                        _scrubJob?.cancel()
+                        _videoScrubPositionMs.value = null
+                    }
+                }
+            }
+            launch {
+                combine(svc.videoPlaybackActive, svc.videoPlaybackInfo) { active, info ->
+                    active to info
+                }.collect { (active, info) ->
+                    _videoPlaybackActive.value = active
+                    if (active) {
+                        _videoPositionMs.value = info.positionMs
+                        _videoDurationMs.value = info.durationMs
+                        _videoBufferedPositionMs.value = info.bufferedPositionMs
+                        _videoIsLive.value = info.isLive
+                        _videoBuffering.value = info.buffering
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - _videoParamsActionAt > VIDEO_ACTION_SYNC_HOLD_MS) {
+                            _videoSpeed.value = info.speed
+                            _videoSkipSilence.value = info.skipSilence
+                        }
+                        if (now - _videoActionAt > VIDEO_ACTION_SYNC_HOLD_MS) {
+                            _videoPlaying.value = info.playing
+                        }
+                    } else {
+                        _videoPositionMs.value = 0
+                        _videoDurationMs.value = 0
+                        _videoBufferedPositionMs.value = 0
+                        _videoIsLive.value = false
+                        _videoBuffering.value = false
+                    }
+                }
+            }
+            // Targeted lightweight ticker ONLY when pending-video handshake or stats HUD is active
+            launch {
+                combine(
+                    svc.connectionCount,
+                    svc.mirroringActive,
+                    svc.videoPlaybackActive,
+                    svc.audioOnly,
+                    _debugEnabled,
+                ) { conns, mirror, video, audio, debug ->
+                    val needPending = conns > 0 && !mirror && !video && !audio
+                    val needDebug = debug && (conns > 0 || video)
+                    needPending to needDebug
+                }.collect { (needPending, needDebug) ->
+                    _videoSessionPending.value = svc.videoSessionPending()
+                    if (needDebug) _debugInfo.value = svc.collectDebugInfo()
+                    if (!needPending && !needDebug) return@collect
+                    while (true) {
+                        delay(if (needPending) 200L else 500L)
+                        if (needPending) _videoSessionPending.value = svc.videoSessionPending()
+                        if (needDebug) _debugInfo.value = svc.collectDebugInfo()
+                    }
+                }
+            }
+        }
     }
 
     fun unbindService() {
+        serviceSyncJob?.cancel()
+        serviceSyncJob = null
         service = null
     }
 
@@ -460,6 +713,10 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
 
     fun stopServer() {
         service?.stopServer()
+    }
+
+    fun refreshDiscovery() {
+        service?.refreshDiscovery()
     }
 
     fun onSurfaceAvailable(surface: Surface) {
@@ -546,6 +803,14 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         service?.seekVideoBy(deltaMs)
     }
 
+    fun selectVideoAudioTrack(option: MediaTrackOption) {
+        service?.selectVideoAudioTrack(option)
+    }
+
+    fun selectVideoSubtitleTrack(option: MediaTrackOption?) {
+        service?.selectVideoSubtitleTrack(option)
+    }
+
     fun toggleVideoDownload() {
         val svc = service ?: return
         if (_videoDownloadProgress.value != null) svc.videoDownloader.cancel() else svc.downloadVideo()
@@ -560,62 +825,16 @@ class MainViewModel @Inject constructor(app: Application) : AndroidViewModel(app
         _pinCode.value = pin
     }
 
-    fun updateFromService() {
-        service?.let {
-            _serverState.value = it.serverState.value
-            _connectionCount.value = it.connectionCount.value
-            _videoAspect.value = it.videoAspect.value
-            _videoResolution.value = it.videoResolution.value
-            _audioOnly.value = it.audioOnly.value
-            val videoActive = it.videoPlaybackActive.value
-            val playSeq = it.videoPlaySeq.value
-            if (playSeq != _lastVideoPlaySeq) {
-                // fresh /play (incl. back-to-back): drop stale overlay and scrub state
-                _lastVideoPlaySeq = playSeq
-                _videoPlaying.value = true
-                _videoActionAt = 0
-                _videoOverlayTick.value = 0
-                _videoSpeed.value = 1f
-                _videoSkipSilence.value = false
-                _scrubJob?.cancel()
-                _videoScrubPositionMs.value = null
-            }
-            _videoPlaybackActive.value = videoActive
-            _videoSessionHeld.value = it.videoSessionHeld.value
-            _videoSessionPending.value = it.videoSessionPending()
-            _videoDownloadProgress.value = it.videoDownloader.progress.value
-            if (videoActive) {
-                val info = it.videoPlaybackInfo.value
-                _videoPositionMs.value = info.positionMs
-                _videoDurationMs.value = info.durationMs
-                if (SystemClock.elapsedRealtime() - _videoParamsActionAt > VIDEO_ACTION_SYNC_HOLD_MS) {
-                    _videoSpeed.value = info.speed
-                    _videoSkipSilence.value = info.skipSilence
-                }
-                _videoBuffering.value = info.buffering
-                _videoPlaybackAspect.value = it.videoPlaybackAspect.value
-                _videoPlaybackSize.value = it.videoPlaybackSize.value
-                // stream metadata first, dmap second; senders rarely provide either for video
-                _videoTitle.value = it.videoTitle.value.ifEmpty { it.trackInfo.value.title }
-                _videoLocation.value = it.videoLocation.value
-                // stale snapshots must not overwrite a just-made optimistic action
-                if (SystemClock.elapsedRealtime() - _videoActionAt > VIDEO_ACTION_SYNC_HOLD_MS) {
-                    _videoPlaying.value = info.playing
-                }
-            } else {
-                _videoPositionMs.value = 0
-                _videoDurationMs.value = 0
-                _videoBuffering.value = false
-            }
-            _mirroringActive.value = it.mirroringActive.value
-            _trackInfo.value = it.trackInfo.value
-            if (_debugEnabled.value) {
-                _debugInfo.value = it.collectDebugInfo()
-            }
-        }
+    override fun onCleared() {
+        serviceSyncJob?.cancel()
+        _logPersistJob?.cancel()
+        _flushLogsToDisk()
+        super.onCleared()
     }
 
     private companion object {
+        const val MAX_LOG_LINES = 2_000
+        const val LOG_PERSIST_DEBOUNCE_MS = 1_500L
         // post-commit: show the target until within epsilon, give up after the timeout
         const val SCRUB_SETTLE_POLL_MS = 100L
         const val SCRUB_SETTLE_EPSILON_MS = 2_000L

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -36,11 +39,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CropLandscape
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FitScreen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
@@ -53,8 +58,8 @@ import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
@@ -78,7 +83,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -94,11 +98,13 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.jqssun.airplay.R
+import io.github.jqssun.airplay.renderer.VideoStreamStats
 import io.github.jqssun.airplay.ui.gestures.VideoContentScale
 import io.github.jqssun.airplay.viewmodel.MainViewModel
 import kotlin.math.abs
@@ -163,66 +169,126 @@ fun PlayerButton(
 @Composable
 fun PlayPauseButton(playing: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     PlayerButton(
-        modifier = modifier.size(if (isTv()) 88.dp else 76.dp),
+        modifier = modifier.size(if (isTv()) 92.dp else 76.dp),
         onClick = onClick,
         containerColor = Color(0xFF173653).copy(alpha = 0.92f),
     ) {
         Icon(
             imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             contentDescription = stringResource(R.string.cd_play_pause),
-            modifier = Modifier.size(48.dp)
+            modifier = Modifier.size(if (isTv()) 52.dp else 46.dp)
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VideoControlsTop(
     title: String,
     videoUrl: String?,
+    streamStats: VideoStreamStats,
+    sessionHeld: Boolean,
+    subtitlesActive: Boolean,
+    statsVisible: Boolean,
     downloadProgress: Int?,
     showDownload: Boolean,
     onBackClick: () -> Unit,
+    onTracksClick: () -> Unit,
     onSpeedClick: () -> Unit,
+    onStatsClick: () -> Unit,
     onDownloadClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val tv = isTv()
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
     val layoutDirection = LocalLayoutDirection.current
     val extraTopPadding = if (insets.calculateTopPadding() == 0.dp) 16.dp else 0.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)))
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
             .padding(
                 start = insets.calculateStartPadding(layoutDirection),
                 top = insets.calculateTopPadding(),
                 end = insets.calculateEndPadding(layoutDirection),
             )
-            .padding(horizontal = if (isTv()) 48.dp else 16.dp)
+            .padding(horizontal = if (tv) 48.dp else 16.dp)
             .padding(bottom = 24.dp)
-            .padding(top = if (isTv()) 27.dp else extraTopPadding),
+            .padding(top = if (tv) 27.dp else extraTopPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         PlayerButton(onClick = onBackClick) {
             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.cd_back))
         }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+        Column(
             modifier = Modifier.weight(1f),
-        )
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (title.isNotEmpty()) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (streamStats.isLive) {
+                    StreamBadge(text = stringResource(R.string.badge_live), accent = Color(0xFFFF5252), dot = true)
+                }
+                if (streamStats.resolutionBadge.isNotEmpty()) {
+                    StreamBadge(
+                        text = streamStats.resolutionBadge,
+                        accent = if (streamStats.resolutionBadge == "4K") Color(0xFF4DA3FF) else Color.White,
+                    )
+                }
+                if (streamStats.isHdr) {
+                    StreamBadge(text = streamStats.dynamicRange, accent = Color(0xFFFFCA28))
+                }
+                if (streamStats.fpsBadge.isNotEmpty()) {
+                    StreamBadge(text = streamStats.fpsBadge)
+                }
+                if (streamStats.videoCodec.isNotEmpty()) {
+                    StreamBadge(text = streamStats.videoCodec)
+                }
+                val audioTag = listOfNotNull(
+                    streamStats.audioCodec.takeIf { it.isNotEmpty() },
+                    streamStats.channelBadge.takeIf { it.isNotEmpty() },
+                ).joinToString(" ")
+                if (audioTag.isNotEmpty()) {
+                    StreamBadge(text = audioTag)
+                }
+                if (sessionHeld) {
+                    StreamBadge(text = stringResource(R.string.badge_paused_on_tv), accent = Color(0xFF80D8FF))
+                }
+            }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            PlayerButton(
+                onClick = onTracksClick,
+                containerColor = if (subtitlesActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else Color.Transparent,
+            ) {
+                Icon(Icons.Rounded.ClosedCaption, contentDescription = stringResource(R.string.cd_tracks))
+            }
             PlayerButton(onClick = onSpeedClick) {
                 Icon(Icons.Rounded.Speed, contentDescription = stringResource(R.string.select_playback_speed))
             }
-            if (videoUrl != null) {
+            PlayerButton(
+                onClick = onStatsClick,
+                containerColor = if (statsVisible) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else Color.Transparent,
+            ) {
+                Icon(Icons.Rounded.Info, contentDescription = stringResource(R.string.cd_stats_hud))
+            }
+            if (!tv && videoUrl != null) {
                 val clipboard = LocalClipboardManager.current
                 PlayerButton(onClick = { clipboard.setText(AnnotatedString(videoUrl)) }) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = stringResource(R.string.cd_copy_url))
@@ -255,9 +321,41 @@ fun VideoControlsTop(
 }
 
 @Composable
+private fun StreamBadge(
+    text: String,
+    accent: Color = Color.White,
+    dot: Boolean = false,
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = Color.Black.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (dot) {
+                Box(Modifier.size(7.dp).background(accent, CircleShape))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 fun VideoControlsBottom(
     positionMs: Long,
     durationMs: Long,
+    bufferedPositionMs: Long,
+    isLive: Boolean,
     contentScale: VideoContentScale,
     isPipSupported: Boolean,
     onRotateClick: () -> Unit,
@@ -269,20 +367,21 @@ fun VideoControlsBottom(
     modifier: Modifier = Modifier,
     seekBarModifier: Modifier = Modifier,
 ) {
+    val tv = isTv()
     val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
     val layoutDirection = LocalLayoutDirection.current
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))))
             .padding(
                 start = insets.calculateStartPadding(layoutDirection),
                 end = insets.calculateEndPadding(layoutDirection),
                 bottom = insets.calculateBottomPadding(),
             )
-            .padding(horizontal = if (isTv()) 48.dp else 16.dp)
+            .padding(horizontal = if (tv) 48.dp else 16.dp)
             .padding(top = 24.dp)
-            .padding(bottom = if (isTv()) 27.dp else 16.dp.takeIf { insets.calculateBottomPadding() == 0.dp } ?: 0.dp),
+            .padding(bottom = if (tv) 27.dp else 16.dp.takeIf { insets.calculateBottomPadding() == 0.dp } ?: 0.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
@@ -290,37 +389,49 @@ fun VideoControlsBottom(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             var showRemaining by rememberSaveable { mutableStateOf(false) }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.dpadFocus().clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { showRemaining = !showRemaining },
-            ) {
-                Text(
-                    text = if (showRemaining) "-${formatVideoTime(durationMs - positionMs)}" else formatVideoTime(positionMs),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    color = Color.White,
-                )
-                Text(text = stringResource(R.string.time_separator), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace), color = Color.White.copy(alpha = 0.6f))
-                Text(
-                    text = formatVideoTime(durationMs),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    color = Color.White,
-                )
+            if (isLive && durationMs <= 0L) {
+                StreamBadge(text = stringResource(R.string.badge_live), accent = Color(0xFFFF5252), dot = true)
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.dpadFocus().clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { showRemaining = !showRemaining },
+                ) {
+                    Text(
+                        text = if (showRemaining) "-${formatVideoTime((durationMs - positionMs).coerceAtLeast(0L))}"
+                            else formatVideoTime(positionMs),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = Color.White,
+                    )
+                    Text(
+                        text = stringResource(R.string.time_separator),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = Color.White.copy(alpha = 0.6f),
+                    )
+                    Text(
+                        text = formatVideoTime(durationMs),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = Color.White,
+                    )
+                }
             }
             Spacer(modifier = Modifier.weight(1f))
-            PlayerButton(modifier = Modifier.size(48.dp), onClick = onRotateClick) {
-                Icon(
-                    Icons.Rounded.ScreenRotation,
-                    contentDescription = stringResource(R.string.cd_rotate),
-                    modifier = Modifier.size(20.dp),
-                )
+            if (!tv) {
+                PlayerButton(modifier = Modifier.size(48.dp), onClick = onRotateClick) {
+                    Icon(
+                        Icons.Rounded.ScreenRotation,
+                        contentDescription = stringResource(R.string.cd_rotate),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
         PlayerSeekbar(
             positionMs = positionMs,
             durationMs = durationMs,
+            bufferedPositionMs = bufferedPositionMs,
             onSeek = onSeek,
             onSeekEnd = onSeekEnd,
             modifier = seekBarModifier,
@@ -330,13 +441,20 @@ fun VideoControlsBottom(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, alignment = Alignment.Start),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, alignment = Alignment.Start),
         ) {
             PlayerButton(onClick = onLockClick) {
                 Icon(Icons.Rounded.LockOpen, contentDescription = stringResource(R.string.cd_lock_controls))
             }
             PlayerButton(onClick = onContentScaleClick) {
                 Icon(contentScale.icon(), contentDescription = stringResource(contentScale.nameRes()))
+            }
+            if (tv) {
+                Text(
+                    text = stringResource(contentScale.nameRes()),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                )
             }
             if (isPipSupported) {
                 PlayerButton(onClick = onPipClick) {
@@ -363,16 +481,18 @@ fun UnlockButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 private fun PlayerSeekbar(
     positionMs: Long,
     durationMs: Long,
+    bufferedPositionMs: Long,
     onSeek: (Long) -> Unit,
     onSeekEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val thumbSize by animateDpAsState(if (isFocused) 22.dp else 16.dp, label = "thumbSize")
+    val thumbSize by animateDpAsState(if (isFocused) 24.dp else 16.dp, label = "thumbSize")
+    val safeMax = durationMs.toFloat().coerceAtLeast(0f)
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Slider(
-            value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-            valueRange = 0f..durationMs.toFloat(),
+            value = positionMs.toFloat().coerceIn(0f, safeMax),
+            valueRange = 0f..safeMax,
             onValueChange = { onSeek(it.toLong()) },
             onValueChangeFinished = onSeekEnd,
             modifier = modifier
@@ -388,7 +508,7 @@ private fun PlayerSeekbar(
                         .background(Color.White, CircleShape)
                         .then(
                             if (isFocused) {
-                                Modifier.border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                                Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
                             } else Modifier
                         ),
                 )
@@ -397,15 +517,24 @@ private fun PlayerSeekbar(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
+                        .height(if (isFocused) 8.dp else 6.dp)
                         .clip(MaterialTheme.shapes.extraSmall)
-                        .background(Color.White.copy(alpha = 0.25f))
+                        .background(Color.White.copy(alpha = 0.22f))
                 ) {
                     if (durationMs > 0) {
+                        val bufFraction = (bufferedPositionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+                        if (bufFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(bufFraction)
+                                    .height(if (isFocused) 8.dp else 6.dp)
+                                    .background(Color.White.copy(alpha = 0.35f))
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth((positionMs.toFloat() / durationMs).coerceIn(0f, 1f))
-                                .height(6.dp)
+                                .height(if (isFocused) 8.dp else 6.dp)
                                 .background(MaterialTheme.colorScheme.primary)
                         )
                     }
@@ -538,19 +667,19 @@ fun BoxScope.DpadSeekIndicator(
     ) {
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = Color.Black.copy(alpha = 0.6f),
+            color = Color.Black.copy(alpha = 0.65f),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.FastForward,
                     contentDescription = null,
                     tint = Color.White,
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(30.dp)
                         .rotate(if (offsetMs < 0) 180f else 0f),
                 )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -564,7 +693,7 @@ fun BoxScope.DpadSeekIndicator(
                     Text(
                         text = formatVideoTime(positionMs),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = Color.White.copy(alpha = 0.85f),
                     )
                 }
             }
